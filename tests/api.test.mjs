@@ -1,0 +1,27 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync} from 'node:fs';
+import ts from 'typescript';
+import * as model from '../lib/model.ts';
+const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('../drizzle/0000.sql',import.meta.url),'utf8'));
+const prepare=(query)=>{let values=[];return {bind(...v){values=v;return this},async all(){return {results:sql.prepare(query).all(...values)}},async first(){return sql.prepare(query).get(...values)},run(){return sql.prepare(query).run(...values)}}};
+globalThis.testEnv={DB:{prepare,async batch(items){sql.exec('BEGIN');try{const result=items.map(x=>x.run());sql.exec('COMMIT');return result}catch(e){sql.exec('ROLLBACK');throw e}}}};globalThis.testModel=model;
+const source=readFileSync(new URL('../app/api/data/route.ts',import.meta.url),'utf8').replace("import {env} from 'cloudflare:workers';","const env=globalThis.testEnv;").replace("import {date,plus,stats} from '../../../lib/model';","const {date,plus,stats}=globalThis.testModel;");
+const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const api=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const owner='11111111-1111-4111-8111-111111111111';
+const req=(body,user=owner)=>new Request('https://demo.test/api/data',{method:body?'POST':'GET',headers:{cookie:'skilltrace='+user,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+const post=body=>api.POST(req(body));const data=async(user)=> (await api.GET(req(null,user))).json();
+test('seed, consent, duplicate review, follow ups, withdrawal and session isolation',async()=>{
+ assert.equal((await post({action:'seed'})).status,200);let d=await data();assert.equal(d.people.length,12);assert.equal(d.checks.length,48);
+ const entry={action:'add',name:'Fictional Test',phone:'0000000099',dob:'2001-01-01',enrolled:'2025-01-01',course:'Web',provider:'Demo',batch:'Test',consent:true};
+ assert.equal((await post({...entry,consent:false})).status,400);
+ assert.equal((await post(entry)).status,200);assert.equal((await post(entry)).status,409);
+ d=await data();const person=d.people.find(x=>x.name===entry.name);const checks=d.checks.filter(x=>x.trainee===person.id);assert.equal(checks.length,4);
+ const outcome={action:'outcome',id:person.id,checkId:checks[0].id,status:'Employed',salary:18000,employer:'Demo',joined:'2025-01-05',observed:model.date()};
+ assert.equal((await post(outcome)).status,200);assert.equal((await data()).checks.find(x=>x.id===checks[0].id).done,1);
+ assert.equal((await data('22222222-2222-4222-8222-222222222222')).people.length,0);
+ assert.equal((await post({action:'withdraw',id:person.id})).status,200);assert.equal((await post(outcome)).status,403);
+ assert.equal((await data()).checks.filter(x=>x.trainee===person.id&&x.done===0).length,0);
+});
