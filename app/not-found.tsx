@@ -1,0 +1,1 @@
+export default function NotFound(){return <main id="main" className="closing"><span className="caption-3">SKILLTRACE / 404</span><h1 className="heading-1">This trail ends here.</h1><p>The page could not be found. Your journey can continue from the start.</p><a className="button dark" href="/">Back to SkillTrace</a></main>}
